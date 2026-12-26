@@ -39,6 +39,7 @@ final class FaceSwapEngine {
     private let emap: [Float]
     let providerSummary: String
 
+    @MainActor
     init(modelStore: ModelStore) throws {
         guard let detPath = modelStore.path(for: "detector"),
               let recPath = modelStore.path(for: "recognizer"),
@@ -72,7 +73,7 @@ final class FaceSwapEngine {
             }
         }
         let input = canvas.tensor(channelOrder: [2, 1, 0], mean: 127.5, std: 128)
-        let tensor = ORTTensor(floats: input, count: input.count, shape: [1, 3, size, size] as [NSNumber])
+        let tensor = ORTTensor(floats: input, count: UInt(input.count), shape: [1, 3, size, size] as [NSNumber])
         let outputNames = (0..<9).map { String($0) }
         let outputs = try detector.run(withInputs: ["input": tensor], outputNames: outputNames)
         let arrays: [[Float]] = outputNames.map { name in
@@ -99,7 +100,7 @@ final class FaceSwapEngine {
         else { throw EngineError.alignFailed }
         let crop = image.warped(matrix: matrix, outWidth: size, outHeight: size)
         let input = crop.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
-        let tensor = ORTTensor(floats: input, count: input.count, shape: [1, 3, size, size] as [NSNumber])
+        let tensor = ORTTensor(floats: input, count: UInt(input.count), shape: [1, 3, size, size] as [NSNumber])
         let outputs = try recognizer.run(withInputs: ["input": tensor], outputNames: ["output"])
         guard let out = outputs["output"] else { throw EngineError.alignFailed }
         var emb = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
@@ -131,9 +132,9 @@ final class FaceSwapEngine {
         else { throw EngineError.alignFailed }
         let crop = target.warped(matrix: matrix, outWidth: size, outHeight: size)
         let input = crop.tensor(channelOrder: [0, 1, 2], mean: 0, std: 255)
-        let targetTensor = ORTTensor(floats: input, count: input.count,
+        let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
                                      shape: [1, 3, size, size] as [NSNumber])
-        let sourceTensor = ORTTensor(floats: latent, count: latent.count,
+        let sourceTensor = ORTTensor(floats: latent, count: UInt(latent.count),
                                      shape: [1, 512] as [NSNumber])
         let outputs = try swapper.run(withInputs: ["target": targetTensor, "source": sourceTensor],
                                       outputNames: ["output"])
