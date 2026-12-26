@@ -36,7 +36,6 @@ final class FaceSwapEngine {
     private let detector: ORTSessionWrapper
     private let recognizer: ORTSessionWrapper
     private let swapper: ORTSessionWrapper
-    private let emap: [Float]
     let providerSummary: String
 
     @MainActor
@@ -50,7 +49,6 @@ final class FaceSwapEngine {
         detector = try ORTSessionWrapper(modelPath: detPath, cacheDirectory: cacheDir + "/det")
         recognizer = try ORTSessionWrapper(modelPath: recPath, cacheDirectory: cacheDir + "/rec")
         swapper = try ORTSessionWrapper(modelPath: swapPath, cacheDirectory: cacheDir + "/swap")
-        emap = try EmapExtractor.extract(fromModelAt: swapPath)
         providerSummary = "检测 \(detector.providerUsed) / 识别 \(recognizer.providerUsed) / 换脸 \(swapper.providerUsed)"
     }
 
@@ -111,27 +109,18 @@ final class FaceSwapEngine {
     }
 
     func latent(fromEmbedding emb: [Float]) -> [Float] {
-        // latent = normalize(emb @ emap), emap row-major [512][512]:
-        // out[j] = sum_i emb[i] * emap[i*512 + j]
-        var out = [Float](repeating: 0, count: 512)
-        for i in 0..<512 where emb[i] != 0 {
-            let base = i * 512
-            let e = emb[i]
-            for j in 0..<512 { out[j] += e * emap[base + j] }
-        }
-        let norm = sqrt(out.reduce(0) { $0 + $1 * $1 })
-        if norm > 0 { for j in out.indices { out[j] /= norm } }
-        return out
+        // hyperswap takes the L2-normalized ArcFace embedding directly.
+        emb
     }
 
     func swapOne(target: RGBImage, face: DetectedFace, latent: [Float]) throws -> RGBImage {
-        let size = 128
+        let size = 256
         guard let matrix = similarityTransform(
             src: face.landmarks,
             dst: FaceTemplate.scaled(FaceTemplate.arcface128, size: size))
         else { throw EngineError.alignFailed }
         let crop = target.warped(matrix: matrix, outWidth: size, outHeight: size)
-        let input = crop.tensor(channelOrder: [0, 1, 2], mean: 0, std: 255)
+        let input = crop.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
         let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
                                      shape: [1, 3, size, size] as [NSNumber])
         let sourceTensor = ORTTensor(floats: latent, count: UInt(latent.count),
@@ -140,7 +129,7 @@ final class FaceSwapEngine {
                                       outputNames: ["output"])
         guard let out = outputs["output"] else { throw EngineError.alignFailed }
         let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        let swappedCrop = RGBImage.fromTensor01(data, width: size, height: size)
+        let swappedCrop = RGBImage.fromTensor01(data, width: size, height: size, scale: 0.5, offset: 0.5)
         return pasteBack(base: target, crop: swappedCrop, mask: ovalMask(size: size),
                          alignMatrix: matrix)
     }

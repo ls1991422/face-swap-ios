@@ -133,12 +133,12 @@ struct RGBImage {
     }
 
     /// Build from NCHW float tensor in 0...1 RGB.
-    static func fromTensor01(_ data: [Float], width: Int, height: Int) -> RGBImage {
+    static func fromTensor01(_ data: [Float], width: Int, height: Int, scale: Float = 1, offset: Float = 0) -> RGBImage {
         var img = RGBImage(width: width, height: height)
         let plane = width * height
         for i in 0..<plane {
             for c in 0..<3 {
-                let v = min(1, max(0, data[c * plane + i])) * 255
+                let v = min(1, max(0, data[c * plane + i] * scale + offset)) * 255
                 img.pixels[i * 3 + c] = UInt8(v.rounded())
             }
         }

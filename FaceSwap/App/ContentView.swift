@@ -125,7 +125,7 @@ struct ContentView: View {
                             .font(.footnote)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Text("自用原型：模型首次启动从 FaceFusion 官方资产下载（约 469MB），全程本机处理，不上传图片。只用自己有权使用的素材。")
+                    Text("自用原型：模型首次启动从 FaceFusion 官方资产下载（约 594MB），全程本机处理，不上传图片。只用自己有权使用的素材。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding()
@@ -149,7 +149,7 @@ struct ContentView: View {
         case .missing(let done, let total):
             VStack(spacing: 8) {
                 Text("模型未下载（\(done / 1_000_000) / \(total / 1_000_000) MB）")
-                Button("下载模型（约 469MB，建议 Wi-Fi）") { modelStore.downloadAll() }
+                Button("下载模型（约 594MB，建议 Wi-Fi）") { modelStore.downloadAll() }
                     .buttonStyle(.borderedProminent)
             }
         case .downloading(let fileName, _, let overall):
