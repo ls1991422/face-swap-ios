@@ -20,10 +20,7 @@ targets:
     sources:
       - path: FaceSwap
         excludes:
-          - "Resources/models.json"
           - "App/Info.plist"
-    resources:
-      - path: FaceSwap/Resources/models.json
     dependencies:
       # Built in CI from microsoft/onnxruntime source (see .github/workflows/ios.yml).
       # Static xcframework: link only, do not embed.
