@@ -1,6 +1,8 @@
 // ORTWrapper.mm — see ORTWrapper.h for why this exists.
 #import "ORTWrapper.h"
-#include "onnxruntime_c_api.h"
+// coreml_provider_factory.h includes onnxruntime_c_api.h itself; the C
+// header has no include guard, so including both breaks the build
+// (noexcept typedef redeclaration errors).
 #include "coreml_provider_factory.h"
 #include <cstring>
 #include <vector>
