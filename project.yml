@@ -7,6 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+    # ORT C header uses noexcept in typedefs (C++17+).
+    CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
