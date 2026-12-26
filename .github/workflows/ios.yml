@@ -1,0 +1,117 @@
+name: Build unsigned IPA
+
+# Public repo: macOS runner minutes are free. Code, logs and artifacts are
+# publicly visible — never put models, keys or personal files in this repo.
+# Models are downloaded by the app at first launch (see models.json).
+# If the repo is ever made private, macOS minutes bill at 10x and the
+# ONNX Runtime build step will eat the free quota fast; rely on the cache.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ORT_VERSION: v1.32.0
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          python3 --version
+          cmake --version || brew install cmake
+
+      # ONNX Runtime xcframework, built from official microsoft/onnxruntime
+      # source because microsoft/onnxruntime-swift-package-manager is 404
+      # since 2026-11-18 (rechecked 2026-12-26). Cached by version+settings.
+      - name: Restore ONNX Runtime cache
+        id: ort-cache
+        uses: actions/cache@v4
+        with:
+          path: Vendor
+          key: ort-${{ env.ORT_VERSION }}-iphoneos-arm64-${{ hashFiles('ci/ort_ios_build_settings.json') }}
+
+      - name: Build ONNX Runtime xcframework (CoreML EP, iphoneos arm64)
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$ORT_VERSION" https://github.com/microsoft/onnxruntime.git /tmp/onnxruntime
+          cd /tmp/onnxruntime
+          python3 tools/ci_build/github/apple/build_apple_framework.py \
+            --build_dir /tmp/ort-build \
+            --config Release \
+            "$GITHUB_WORKSPACE/ci/ort_ios_build_settings.json"
+          mkdir -p "$GITHUB_WORKSPACE/Vendor"
+          cp -R /tmp/ort-build/framework_out/onnxruntime.xcframework "$GITHUB_WORKSPACE/Vendor/"
+          cp -R /tmp/ort-build/framework_out/Headers "$GITHUB_WORKSPACE/Vendor/"
+          cp /tmp/ort-build/framework_out/LICENSE "$GITHUB_WORKSPACE/Vendor/" || true
+
+      - name: Verify ONNX Runtime artifact
+        run: |
+          set -euo pipefail
+          ls -R Vendor/onnxruntime.xcframework | head -40
+          test -f Vendor/Headers/onnxruntime_c_api.h
+          test -f Vendor/Headers/coreml_provider_factory.h
+          du -sh Vendor
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          ls -la
+
+      - name: Build app (unsigned, iphoneos)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project FaceSwap.xcodeproj \
+            -scheme FaceSwap \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/FaceSwap.app"
+          test -d "$APP_PATH"
+          # Sanity: no model weights may end up in the bundle.
+          if find "$APP_PATH" -name '*.onnx' | grep .; then
+            echo "ERROR: model file inside app bundle" >&2; exit 1
+          fi
+          rm -rf Payload FaceSwap-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry FaceSwap-unsigned.ipa Payload
+          ls -lh FaceSwap-unsigned.ipa
+          # Confirm it is really unsigned (no _CodeSignature in the app).
+          if [ -d Payload/FaceSwap.app/_CodeSignature ]; then
+            echo "WARNING: _CodeSignature present" >&2
+          else
+            echo "OK: unsigned (no _CodeSignature)"
+          fi
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FaceSwap-unsigned-ipa
+          path: FaceSwap-unsigned.ipa
+          retention-days: 14
