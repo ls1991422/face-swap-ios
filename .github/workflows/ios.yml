@@ -43,7 +43,7 @@ jobs:
       # since 2026-11-18 (rechecked 2026-12-26). Cached by version+settings.
       - name: Restore ONNX Runtime cache
         id: ort-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: Vendor
           key: ort-${{ env.ORT_VERSION }}-iphoneos-arm64-${{ hashFiles('ci/ort_ios_build_settings.json') }}
@@ -70,6 +70,16 @@ jobs:
           test -f Vendor/Headers/onnxruntime_c_api.h
           test -f Vendor/Headers/coreml_provider_factory.h
           du -sh Vendor
+
+      # Save immediately after ORT verifies, so a later Swift failure
+      # does not throw away the ~29 min ORT build (actions/cache's post
+      # step is skipped when the job fails).
+      - name: Save ONNX Runtime cache
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Vendor
+          key: ort-${{ env.ORT_VERSION }}-iphoneos-arm64-${{ hashFiles('ci/ort_ios_build_settings.json') }}
 
       - name: Generate Xcode project
         run: |
