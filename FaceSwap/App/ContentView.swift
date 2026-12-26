@@ -74,6 +74,15 @@ final class AppModel: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
+    // ModelStore is a separate ObservableObject; without observing it here,
+    // download progress/state changes never re-render the UI.
+    @ObservedObject private var modelStore: ModelStore
+
+    init() {
+        let model = AppModel()
+        _model = StateObject(wrappedValue: model)
+        _modelStore = ObservedObject(wrappedValue: model.modelStore)
+    }
     @State private var sourceItem: PhotosPickerItem?
     @State private var targetItem: PhotosPickerItem?
 
@@ -128,19 +137,19 @@ struct ContentView: View {
     }
 
     private var modelsReady: Bool {
-        if case .ready = model.modelStore.state { return true }
+        if case .ready = modelStore.state { return true }
         return false
     }
 
     @ViewBuilder
     private var modelSection: some View {
-        switch model.modelStore.state {
+        switch modelStore.state {
         case .checking:
             ProgressView("检查模型…")
         case .missing(let done, let total):
             VStack(spacing: 8) {
                 Text("模型未下载（\(done / 1_000_000) / \(total / 1_000_000) MB）")
-                Button("下载模型（约 469MB，建议 Wi-Fi）") { model.modelStore.downloadAll() }
+                Button("下载模型（约 469MB，建议 Wi-Fi）") { modelStore.downloadAll() }
                     .buttonStyle(.borderedProminent)
             }
         case .downloading(let fileName, _, let overall):
@@ -157,8 +166,8 @@ struct ContentView: View {
             VStack(spacing: 8) {
                 Text(message).font(.footnote).foregroundStyle(.red)
                 Button("重试") {
-                    model.modelStore.refreshState()
-                    model.modelStore.downloadAll()
+                    modelStore.refreshState()
+                    modelStore.downloadAll()
                 }.buttonStyle(.bordered)
             }
         }
