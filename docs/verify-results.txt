@@ -1,0 +1,20 @@
+[PASS] similarity transform recovers template points — max point error 2.84e-14 px
+[PASS] affine inverse round-trip
+[PASS] SCRFD decode finds planted detection — 1 faces
+[PASS] SCRFD box decode — box=(128, 272, 224, 400)
+[PASS] SCRFD landmark decode — lm0=(160, 320) lm4=(192, 352)
+[PASS] latent = normalize(emb @ emap) with scaled-identity emap
+[PASS] oval mask center=1, corner=0, edge feathered — top edge mask=0.161
+[PASS] size: retinaface_10g.onnx — 16926877 bytes
+[PASS] sha256: retinaface_10g.onnx
+[PASS] size: arcface_w600k_r50.onnx — 174388474 bytes
+[PASS] sha256: arcface_w600k_r50.onnx
+[PASS] size: inswapper_128_fp16.onnx — 277680829 bytes
+[PASS] sha256: inswapper_128_fp16.onnx
+[PASS] emap extraction (raw protobuf parser) — mean=0.000481 std=0.172254 min=-0.8417 max=0.7845
+[PASS] emap matches onnx library extraction — max diff 0.0
+  retinaface_10g.onnx: in=[('input', [1, 3, '?', '?'])] out=[('0', [12800, 1]), ('1', [3200, 1]), ('2', [800, 1]), ('3', [12800, 4]), ('4', [3200, 4]), ('5', [800, 4]), ('6', [12800, 10]), ('7', [3200, 10]), ('8', [800, 10])]
+  arcface_w600k_r50.onnx: in=[('input', ['None', 3, 112, 112])] out=[('output', [1, 512])]
+  inswapper_128_fp16.onnx: in=[('target', [1, 3, 128, 128]), ('source', [1, 512])] out=[('output', [1, 3, 128, 128])]
+
+All checks passed.

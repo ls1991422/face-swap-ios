@@ -1,0 +1,24 @@
+# Xcode / XcodeGen output (project is generated from project.yml in CI)
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+Payload/
+*.ipa
+
+# ONNX Runtime xcframework is built in CI from microsoft/onnxruntime source.
+# Never commit the binary (large, and provenance is the CI build log).
+Vendor/
+
+# Models are downloaded by the app at first launch from the official
+# FaceFusion asset release. Never commit model weights or derived tensors
+# (emap.bin etc.) to this public repo: non-commercial model license.
+*.onnx
+*.onnx.hash
+emap.bin
+models/
+
+# Local scratch
+.DS_Store
+__pycache__/
+*.pyc
