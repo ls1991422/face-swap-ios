@@ -46,6 +46,10 @@ targets:
         # ORT static lib needs these system frameworks/libs on iOS.
         OTHER_LDFLAGS:
           - "-lc++"
+          - "-lz"
+          - "-lsqlite3"
+          - "-framework"
+          - "Network"
           - "-framework"
           - "CoreML"
           - "-framework"
