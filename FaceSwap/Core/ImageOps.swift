@@ -27,6 +27,10 @@ struct RGBImage {
                                   space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
+        // Raw CGContext origin is bottom-left; UIKit drawing expects a
+        // flipped context, otherwise the image lands upside down.
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
         UIGraphicsPushContext(ctx)
         uiImage.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
         UIGraphicsPopContext()
