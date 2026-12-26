@@ -114,23 +114,50 @@ final class FaceSwapEngine {
     }
 
     func swapOne(target: RGBImage, face: DetectedFace, latent: [Float]) throws -> RGBImage {
-        let size = 256
+        // Pixel boost 512: warp at 512, split into 4 polyphase 256 tiles,
+        // swap each tile, interleave back. Same trick as FaceFusion; much
+        // sharper than a single 256 pass on a large face.
+        let size = 512, tile = 256, boost = size / tile
         guard let matrix = similarityTransform(
             src: face.landmarks,
             dst: FaceTemplate.scaled(FaceTemplate.arcface128, size: size))
         else { throw EngineError.alignFailed }
         let crop = target.warped(matrix: matrix, outWidth: size, outHeight: size)
-        let input = crop.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
-        let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
-                                     shape: [1, 3, size, size] as [NSNumber])
+        var swapped = RGBImage(width: size, height: size)
         let sourceTensor = ORTTensor(floats: latent, count: UInt(latent.count),
                                      shape: [1, 512] as [NSNumber])
-        let outputs = try swapper.run(withInputs: ["target": targetTensor, "source": sourceTensor],
-                                      outputNames: ["output"])
-        guard let out = outputs["output"] else { throw EngineError.alignFailed }
-        let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        let swappedCrop = RGBImage.fromTensor01(data, width: size, height: size, scale: 0.5, offset: 0.5)
-        return pasteBack(base: target, crop: swappedCrop, mask: ovalMask(size: size),
+        for dy in 0..<boost {
+            for dx in 0..<boost {
+                var sub = RGBImage(width: tile, height: tile)
+                for y in 0..<tile {
+                    for x in 0..<tile {
+                        let si = ((y * boost + dy) * size + (x * boost + dx)) * 3
+                        let di = (y * tile + x) * 3
+                        sub.pixels[di] = crop.pixels[si]
+                        sub.pixels[di + 1] = crop.pixels[si + 1]
+                        sub.pixels[di + 2] = crop.pixels[si + 2]
+                    }
+                }
+                let input = sub.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
+                let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
+                                             shape: [1, 3, tile, tile] as [NSNumber])
+                let outputs = try swapper.run(withInputs: ["target": targetTensor, "source": sourceTensor],
+                                              outputNames: ["output"])
+                guard let out = outputs["output"] else { throw EngineError.alignFailed }
+                let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+                let swappedTile = RGBImage.fromTensor01(data, width: tile, height: tile, scale: 0.5, offset: 0.5)
+                for y in 0..<tile {
+                    for x in 0..<tile {
+                        let si = (y * tile + x) * 3
+                        let di = ((y * boost + dy) * size + (x * boost + dx)) * 3
+                        swapped.pixels[di] = swappedTile.pixels[si]
+                        swapped.pixels[di + 1] = swappedTile.pixels[si + 1]
+                        swapped.pixels[di + 2] = swappedTile.pixels[si + 2]
+                    }
+                }
+            }
+        }
+        return pasteBack(base: target, crop: swapped, mask: ovalMask(size: size),
                          alignMatrix: matrix)
     }
 

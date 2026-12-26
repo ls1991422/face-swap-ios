@@ -152,14 +152,14 @@ struct RGBImage {
 func ovalMask(size: Int) -> [Float] {
     var mask = [Float](repeating: 0, count: size * size)
     let cx = Double(size) / 2, cy = Double(size) / 2
-    let rx = Double(size) * 0.42, ry = Double(size) * 0.48
+    let rx = Double(size) * 0.46, ry = Double(size) * 0.50
     for y in 0..<size {
         for x in 0..<size {
             let dx = (Double(x) - cx) / rx
             let dy = (Double(y) - cy) / ry
             let r = sqrt(dx * dx + dy * dy)
             // 1 inside r<0.78, 0 outside r>1.0, smooth between.
-            let t = min(1, max(0, (1.0 - r) / 0.22))
+            let t = min(1, max(0, (1.0 - r) / 0.16))
             mask[y * size + x] = Float(t * t * (3 - 2 * t))
         }
     }
