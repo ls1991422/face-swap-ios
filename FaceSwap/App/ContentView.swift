@@ -14,6 +14,8 @@ final class AppModel: ObservableObject {
     @Published var videoProgress: Double?
     @Published var resultVideoURL: URL?
     @Published var isVideoWorking = false
+    @Published var videoETA: String = ""
+    private var activeSwapper: VideoSwapper?
 
     let modelStore = ModelStore()
     private var engine: FaceSwapEngine?
@@ -79,11 +81,23 @@ final class AppModel: ObservableObject {
                 }
                 let latent = try engine.latentForSource(source)
                 let swapper = VideoSwapper(engine: engine, latent: latent)
+                await MainActor.run {
+                    self.activeSwapper = swapper
+                    UIApplication.shared.isIdleTimerDisabled = true
+                }
+                let start = Date()
                 swapper.onProgress = { done, total in
-                    Task { @MainActor in self.videoProgress = Double(done) / Double(max(1, total)) }
+                    let elapsed = Date().timeIntervalSince(start)
+                    let eta = done > 0 ? elapsed / Double(done) * Double(total - done) : 0
+                    Task { @MainActor in
+                        self.videoProgress = Double(done) / Double(max(1, total))
+                        self.videoETA = "已处理 \(done)/\(total) 帧，约剩 \(Int(eta / 60)) 分钟"
+                    }
                 }
                 let out = try swapper.process(inputURL: videoURL)
                 await MainActor.run {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    self.activeSwapper = nil
                     self.resultVideoURL = out
                     self.isVideoWorking = false
                     self.videoProgress = nil
@@ -91,6 +105,8 @@ final class AppModel: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    self.activeSwapper = nil
                     self.isVideoWorking = false
                     self.videoProgress = nil
                     self.statusText = "视频失败：\(error.localizedDescription)"
@@ -98,6 +114,8 @@ final class AppModel: ObservableObject {
             }
         }
     }
+
+    func cancelVideoSwap() { activeSwapper?.isCancelled = true }
 
     func saveResultVideo() {
         guard let resultVideoURL else { return }
@@ -205,6 +223,11 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.isVideoWorking || model.sourceImage == nil
                               || model.videoURL == nil || !modelsReady)
+                    if model.isVideoWorking {
+                        Text(model.videoETA).font(.footnote).foregroundStyle(.secondary)
+                        Button("取消处理", role: .destructive) { model.cancelVideoSwap() }
+                            .buttonStyle(.bordered)
+                    }
                     if model.resultVideoURL != nil {
                         Button("保存视频到相册") { model.saveResultVideo() }
                             .buttonStyle(.bordered)

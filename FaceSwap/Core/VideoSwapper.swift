@@ -23,6 +23,7 @@ final class VideoSwapper {
     private let engine: FaceSwapEngine
     private let latent: [Float]
     var onProgress: ((Int, Int) -> Void)?
+    var isCancelled = false
 
     init(engine: FaceSwapEngine, latent: [Float]) {
         self.engine = engine
@@ -141,7 +142,7 @@ final class VideoSwapper {
         }
 
         var frameIndex = 0
-        while let sample = videoOutput.copyNextSampleBuffer() {
+        while !isCancelled, let sample = videoOutput.copyNextSampleBuffer() {
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let time = CMSampleBufferGetPresentationTimeStamp(sample)
             let frame = RGBImage(pixelBuffer: pixelBuffer)
@@ -160,6 +161,10 @@ final class VideoSwapper {
         }
         videoInput.markAsFinished()
         group.wait()
+        if isCancelled {
+            writer.cancelWriting()
+            throw VideoError.writerFailed("已取消")
+        }
 
         if let failure { throw failure }
         if reader.status == .failed {
