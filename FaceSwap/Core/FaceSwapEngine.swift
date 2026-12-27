@@ -173,7 +173,7 @@ final class FaceSwapEngine {
         let faces = try detectFaces(in: frame)
         var result = frame
         for face in faces {
-            result = try swapOne(target: result, face: face, latent: latent, pixelBoost: false)
+            result = try swapOne(target: result, face: face, latent: latent, pixelBoost: true)
         }
         return result
     }
