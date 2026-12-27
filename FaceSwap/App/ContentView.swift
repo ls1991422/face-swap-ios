@@ -1,34 +1,7 @@
 import SwiftUI
-import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 import Photos
-
-/// Video quality presets. The default ("原画") keeps the exact output of the
-/// old build: longest side 1280, 512 pixel-boost crop, detect every 3 frames.
-/// Heat is reduced by implementation work only, not by lowering clarity.
-enum VideoQuality: String, CaseIterable, Identifiable {
-    case original = "原画"
-    case powerSaving = "省电"
-    var id: String { rawValue }
-    var maxDimension: Int {
-        switch self {
-        case .original: return 1280
-        case .powerSaving: return 960
-        }
-    }
-    var pixelBoost: Bool { self == .original }
-    var detectionInterval: Int {
-        switch self {
-        case .original: return 3
-        case .powerSaving: return 4
-        }
-    }
-    var detail: String {
-        switch self {
-        case .original: return "长边 1280 · 512 · 每3帧检测（清晰度与旧版一致）"
-        case .powerSaving: return "长边 960 · 256 · 每4帧检测（明显降低清晰度，发热最低）"
-        }
-    }
-}
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -43,41 +16,29 @@ final class AppModel: ObservableObject {
     @Published var resultVideoURL: URL?
     @Published var isVideoWorking = false
     @Published var videoETA: String = ""
-    @Published var videoQuality: VideoQuality = .original
+    @Published var videoBoost512 = true
     @Published var saveAlert: String?
     private var activeSwapper: VideoSwapper?
 
     let modelStore = ModelStore()
     private var engine: FaceSwapEngine?
 
-    /// Build the engine off the main actor. Session creation compiles/loads
-    /// ~600 MB of CoreML models; doing it on the main thread froze the UI.
-    private func makeEngine() async throws -> FaceSwapEngine {
-        if let engine { return engine }
-        guard let det = modelStore.path(for: "detector"),
-              let rec = modelStore.path(for: "recognizer"),
-              let swap = modelStore.path(for: "swapper") else {
-            throw EngineError.modelMissing("manifest")
-        }
-        let cache = modelStore.modelsDirectory
-            .appendingPathComponent("coreml-cache", isDirectory: true).path
-        let created = try await Task.detached(priority: .userInitiated) {
-            try FaceSwapEngine(detectorPath: det, recognizerPath: rec,
-                               swapperPath: swap, cacheDirectory: cache)
-        }.value
-        engine = created
-        return created
-    }
-
     func runSwap() {
         guard let sourceImage, let targetImage else { return }
         isWorking = true
         statusText = "处理中…（首次运行要编译 CoreML 模型，可能等一两分钟）"
         savedMessage = nil
+        let store = modelStore
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
-                let engine = try await self.makeEngine()
+                let engine: FaceSwapEngine
+                if let existing = await self.engine {
+                    engine = existing
+                } else {
+                    engine = try await MainActor.run { try FaceSwapEngine(modelStore: store) }
+                    await MainActor.run { self.engine = engine }
+                }
                 guard let source = RGBImage(uiImage: sourceImage),
                       let target = RGBImage(uiImage: targetImage)
                 else { throw EngineError.alignFailed }
@@ -107,29 +68,26 @@ final class AppModel: ObservableObject {
         videoProgress = 0
         resultVideoURL = nil
         statusText = "视频处理中…逐帧换脸，别锁屏切走"
-        let quality = videoQuality
+        let store = modelStore
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
-                let engine = try await self.makeEngine()
+                let engine: FaceSwapEngine
+                if let existing = await self.engine {
+                    engine = existing
+                } else {
+                    engine = try await MainActor.run { try FaceSwapEngine(modelStore: store) }
+                    await MainActor.run { self.engine = engine }
+                }
                 guard let source = RGBImage(uiImage: sourceImage) else {
                     throw EngineError.alignFailed
                 }
-                engine.videoPixelBoost = quality.pixelBoost
-                engine.videoDetectionInterval = quality.detectionInterval
-                engine.tileConcurrency = 4
+                engine.videoPixelBoost = await self.videoBoost512
                 let latent = try engine.latentForSource(source)
                 let swapper = VideoSwapper(engine: engine, latent: latent)
                 await MainActor.run {
                     self.activeSwapper = swapper
                     UIApplication.shared.isIdleTimerDisabled = true
-                }
-                swapper.onThermalThrottle = { throttled in
-                    Task { @MainActor in
-                        self.statusText = throttled
-                            ? "手机温度偏高，已自动降低并行数降温（清晰度不变）"
-                            : "温度回落，已恢复正常处理速度（清晰度不变）"
-                    }
                 }
                 let start = Date()
                 swapper.onProgress = { done, total in
@@ -140,7 +98,7 @@ final class AppModel: ObservableObject {
                         self.videoETA = "已处理 \(done)/\(total) 帧，约剩 \(Int(eta / 60)) 分钟"
                     }
                 }
-                let out = try swapper.process(inputURL: videoURL, maxDimension: quality.maxDimension)
+                let out = try swapper.process(inputURL: videoURL)
                 await MainActor.run {
                     UIApplication.shared.isIdleTimerDisabled = false
                     self.activeSwapper = nil
@@ -201,7 +159,7 @@ final class AppModel: ObservableObject {
 }
 
 struct ContentView: View {
-    @StateObject private var model: AppModel
+    @StateObject private var model = AppModel()
     // ModelStore is a separate ObservableObject; without observing it here,
     // download progress/state changes never re-render the UI.
     @ObservedObject private var modelStore: ModelStore
@@ -262,15 +220,11 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
-                    Picker("视频质量", selection: $model.videoQuality) {
-                        ForEach(VideoQuality.allCases) { quality in
-                            Text(quality.rawValue).tag(quality)
-                        }
+                    Picker("视频清晰度", selection: $model.videoBoost512) {
+                        Text("快速 256").tag(false)
+                        Text("高清 512").tag(true)
                     }
                     .pickerStyle(.segmented)
-                    .disabled(model.isVideoWorking)
-                    Text(model.videoQuality.detail)
-                        .font(.caption2).foregroundStyle(.secondary)
                     Button {
                         model.runVideoSwap()
                     } label: {
@@ -302,6 +256,8 @@ struct ContentView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding()
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
             }
             .navigationTitle("换脸原型")
             .sheet(item: $activePicker) { kind in
@@ -377,36 +333,49 @@ struct ContentView: View {
 }
 
 
-/// Photo/video picker backed by the Objective-C PHPicker wrapper in
-/// PickerFilterCompat.{h,m}. SwiftUI PhotosPicker and Swift's PHPickerFilter
-/// static getters both reference PhotosUI Swift-overlay symbols that are
-/// missing on iOS 16.3.1 (dyld "Symbol not found" at launch), so no PhotosUI
-/// type is named from Swift here.
+/// UIKit PHPicker (iOS 14+) instead of SwiftUI PhotosPicker, whose
+/// PHPickerFilter.images Swift symbol is missing on iOS 16.3 (launch crash).
 struct MediaPicker: UIViewControllerRepresentable {
     let isVideo: Bool
     let onPick: (UIImage?, URL?) -> Void
+    @Environment(\.dismiss) private var dismiss
 
-    func makeUIViewController(context: Context) -> UIViewController {
-        context.coordinator.makePicker()
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = isVideo ? .videos : .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
     }
 
-    func updateUIViewController(_ vc: UIViewController, context: Context) {}
-
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    final class Coordinator {
-        private let parent: MediaPicker
-        private var pickerDelegate: FSPickerDelegate?
-
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let parent: MediaPicker
         init(_ parent: MediaPicker) { self.parent = parent }
 
-        func makePicker() -> UIViewController {
-            let delegate = FSPickerDelegate(video: parent.isVideo) { [weak self] image, url in
-                guard let self else { return }
-                self.parent.onPick(image, url)
+        func picker(_ picker: PHPickerViewController,
+                    didFinishPicking results: [PHPickerResult]) {
+            parent.dismiss()
+            guard let provider = results.first?.itemProvider else { return }
+            if parent.isVideo {
+                provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                    guard let url else { return }
+                    let dest = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("input-\(UUID().uuidString).\(url.pathExtension)")
+                    try? FileManager.default.removeItem(at: dest)
+                    try? FileManager.default.copyItem(at: url, to: dest)
+                    DispatchQueue.main.async { self.parent.onPick(nil, dest) }
+                }
+            } else {
+                provider.loadObject(ofClass: UIImage.self) { object, _ in
+                    DispatchQueue.main.async {
+                        self.parent.onPick(object as? UIImage, nil)
+                    }
+                }
             }
-            pickerDelegate = delegate
-            return delegate.makePickerViewController()
         }
     }
 }
