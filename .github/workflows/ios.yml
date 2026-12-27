@@ -24,8 +24,8 @@ env:
 jobs:
   build:
     # macos-26 runners had no capacity on 2026-12-26 (run #1 queued 15 min,
-    # never acquired a runner); macos-15 (Xcode 16, iOS 18 SDK) is plenty
-    # for the iOS 17 deployment target.
+    # never acquired a runner); macos-15 (Xcode 16, iOS 18 SDK) is fine for
+    # the iOS 16.0 deployment target.
     runs-on: macos-15
     timeout-minutes: 180
     steps:
