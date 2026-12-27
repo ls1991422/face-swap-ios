@@ -130,11 +130,15 @@ final class VideoSwapper {
         if let audioOutput, let audioInput {
             group.enter()
             DispatchQueue(label: "faceswap.audio").async {
-                while let sample = audioOutput.copyNextSampleBuffer() {
-                    while !audioInput.isReadyForMoreMediaData {
-                        Thread.sleep(forTimeInterval: 0.005)
+                while true {
+                    let done: Bool = autoreleasepool {
+                        guard let sample = audioOutput.copyNextSampleBuffer() else { return true }
+                        while !audioInput.isReadyForMoreMediaData {
+                            Thread.sleep(forTimeInterval: 0.005)
+                        }
+                        return !audioInput.append(sample)
                     }
-                    if !audioInput.append(sample) { break }
+                    if done { break }
                 }
                 audioInput.markAsFinished()
                 group.leave()
@@ -142,22 +146,30 @@ final class VideoSwapper {
         }
 
         var frameIndex = 0
-        while !isCancelled, let sample = videoOutput.copyNextSampleBuffer() {
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let time = CMSampleBufferGetPresentationTimeStamp(sample)
-            let frame = RGBImage(pixelBuffer: pixelBuffer)
-            let swapped = (try? engine.swapFrame(frame, latent: latent)) ?? frame
-            while !videoInput.isReadyForMoreMediaData {
-                Thread.sleep(forTimeInterval: 0.005)
-            }
-            if let outBuffer = swapped.pixelBuffer(width: width, height: height) {
-                if !adaptor.append(outBuffer, withPresentationTime: time) {
-                    failure = VideoError.writerFailed(writer.error?.localizedDescription ?? "追加帧失败")
-                    break
+        // autoreleasepool per frame: without it, sample buffers / pixel
+        // buffers / ORT tensors accumulate for the whole video and iOS
+        // jetsam-kills the app partway through (seen at ~1/3 on device).
+        while !isCancelled {
+            let done: Bool = autoreleasepool {
+                guard let sample = videoOutput.copyNextSampleBuffer() else { return true }
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return false }
+                let time = CMSampleBufferGetPresentationTimeStamp(sample)
+                let frame = RGBImage(pixelBuffer: pixelBuffer)
+                let swapped = (try? engine.swapFrame(frame, latent: latent)) ?? frame
+                while !videoInput.isReadyForMoreMediaData {
+                    Thread.sleep(forTimeInterval: 0.005)
                 }
+                if let outBuffer = swapped.pixelBuffer(width: width, height: height) {
+                    if !adaptor.append(outBuffer, withPresentationTime: time) {
+                        failure = VideoError.writerFailed(writer.error?.localizedDescription ?? "追加帧失败")
+                        return true
+                    }
+                }
+                frameIndex += 1
+                if frameIndex % 5 == 0 { onProgress?(frameIndex, totalFrames) }
+                return false
             }
-            frameIndex += 1
-            if frameIndex % 5 == 0 { onProgress?(frameIndex, totalFrames) }
+            if done { break }
         }
         videoInput.markAsFinished()
         group.wait()
