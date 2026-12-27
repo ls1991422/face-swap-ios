@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
     @Published var isVideoWorking = false
     @Published var videoETA: String = ""
     @Published var videoBoost512 = true
+    @Published var saveAlert: String?
     private var activeSwapper: VideoSwapper?
 
     let modelStore = ModelStore()
