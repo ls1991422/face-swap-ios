@@ -251,9 +251,9 @@ struct ContentView: View {
                 .padding()
             }
             .navigationTitle("换脸原型")
-            .onChange(of: sourceItem) { _, item in load(item, into: \.sourceImage) }
-            .onChange(of: targetItem) { _, item in load(item, into: \.targetImage) }
-            .onChange(of: videoItem) { _, item in loadVideo(item) }
+            .onChange(of: sourceItem) { item in load(item, into: \.sourceImage) }
+            .onChange(of: targetItem) { item in load(item, into: \.targetImage) }
+            .onChange(of: videoItem) { item in loadVideo(item) }
         }
     }
 

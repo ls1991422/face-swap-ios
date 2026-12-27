@@ -2,7 +2,7 @@ name: FaceSwap
 options:
   bundleIdPrefix: com.ls1991422
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "16.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -16,7 +16,7 @@ targets:
   FaceSwap:
     type: application
     platform: iOS
-    deploymentTarget: "17.0"
+    deploymentTarget: "16.0"
     sources:
       - path: FaceSwap
         excludes:
