@@ -1,6 +1,5 @@
 import SwiftUI
-import PhotosUI
-import UniformTypeIdentifiers
+import UIKit
 import Photos
 
 @MainActor
@@ -333,49 +332,36 @@ struct ContentView: View {
 }
 
 
-/// UIKit PHPicker (iOS 14+) instead of SwiftUI PhotosPicker, whose
-/// PHPickerFilter.images Swift symbol is missing on iOS 16.3 (launch crash).
+/// Photo/video picker backed by the Objective-C PHPicker wrapper in
+/// PickerFilterCompat.{h,m}. SwiftUI PhotosPicker and Swift's PHPickerFilter
+/// static getters both reference PhotosUI Swift-overlay symbols that are
+/// missing on iOS 16.3.1 (dyld "Symbol not found" at launch), so no PhotosUI
+/// type is named from Swift here.
 struct MediaPicker: UIViewControllerRepresentable {
     let isVideo: Bool
     let onPick: (UIImage?, URL?) -> Void
-    @Environment(\.dismiss) private var dismiss
 
-    func makeUIViewController(context: Context) -> PHPickerViewController {
-        var config = PHPickerConfiguration()
-        config.filter = isVideo ? .videos : .images
-        config.selectionLimit = 1
-        let picker = PHPickerViewController(configuration: config)
-        picker.delegate = context.coordinator
-        return picker
+    func makeUIViewController(context: Context) -> UIViewController {
+        context.coordinator.makePicker()
     }
 
-    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+    func updateUIViewController(_ vc: UIViewController, context: Context) {}
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let parent: MediaPicker
+    final class Coordinator {
+        private let parent: MediaPicker
+        private var pickerDelegate: FSPickerDelegate?
+
         init(_ parent: MediaPicker) { self.parent = parent }
 
-        func picker(_ picker: PHPickerViewController,
-                    didFinishPicking results: [PHPickerResult]) {
-            parent.dismiss()
-            guard let provider = results.first?.itemProvider else { return }
-            if parent.isVideo {
-                provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
-                    guard let url else { return }
-                    let dest = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("input-\(UUID().uuidString).\(url.pathExtension)")
-                    try? FileManager.default.removeItem(at: dest)
-                    try? FileManager.default.copyItem(at: url, to: dest)
-                    DispatchQueue.main.async { self.parent.onPick(nil, dest) }
-                }
-            } else {
-                provider.loadObject(ofClass: UIImage.self) { object, _ in
-                    DispatchQueue.main.async {
-                        self.parent.onPick(object as? UIImage, nil)
-                    }
-                }
+        func makePicker() -> UIViewController {
+            let delegate = FSPickerDelegate(video: parent.isVideo) { [weak self] image, url in
+                guard let self else { return }
+                self.parent.onPick(image, url)
             }
+            pickerDelegate = delegate
+            return delegate.makePickerViewController()
         }
     }
 }
