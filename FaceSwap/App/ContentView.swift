@@ -10,6 +10,10 @@ final class AppModel: ObservableObject {
     @Published var statusText: String = ""
     @Published var isWorking = false
     @Published var savedMessage: String?
+    @Published var videoURL: URL?
+    @Published var videoProgress: Double?
+    @Published var resultVideoURL: URL?
+    @Published var isVideoWorking = false
 
     let modelStore = ModelStore()
     private var engine: FaceSwapEngine?
@@ -53,6 +57,66 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func runVideoSwap() {
+        guard let sourceImage, let videoURL else { return }
+        isVideoWorking = true
+        videoProgress = 0
+        resultVideoURL = nil
+        statusText = "视频处理中…逐帧换脸，别锁屏切走"
+        let store = modelStore
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            do {
+                let engine: FaceSwapEngine
+                if let existing = await self.engine {
+                    engine = existing
+                } else {
+                    engine = try await MainActor.run { try FaceSwapEngine(modelStore: store) }
+                    await MainActor.run { self.engine = engine }
+                }
+                guard let source = RGBImage(uiImage: sourceImage) else {
+                    throw EngineError.alignFailed
+                }
+                let latent = try engine.latentForSource(source)
+                let swapper = VideoSwapper(engine: engine, latent: latent)
+                swapper.onProgress = { done, total in
+                    Task { @MainActor in self.videoProgress = Double(done) / Double(max(1, total)) }
+                }
+                let out = try swapper.process(inputURL: videoURL)
+                await MainActor.run {
+                    self.resultVideoURL = out
+                    self.isVideoWorking = false
+                    self.videoProgress = nil
+                    self.statusText = "视频完成，点下面保存到相册"
+                }
+            } catch {
+                await MainActor.run {
+                    self.isVideoWorking = false
+                    self.videoProgress = nil
+                    self.statusText = "视频失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func saveResultVideo() {
+        guard let resultVideoURL else { return }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor in self?.savedMessage = "没有相册写入权限" }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: resultVideoURL)
+            } completionHandler: { success, error in
+                Task { @MainActor in
+                    self?.savedMessage = success ? "视频已保存到相册"
+                        : "保存失败：\(error?.localizedDescription ?? "未知错误")"
+                }
+            }
+        }
+    }
+
     func saveResult() {
         guard let resultImage else { return }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
@@ -85,6 +149,7 @@ struct ContentView: View {
     }
     @State private var sourceItem: PhotosPickerItem?
     @State private var targetItem: PhotosPickerItem?
+    @State private var videoItem: PhotosPickerItem?
 
     var body: some View {
         NavigationStack {
@@ -120,6 +185,30 @@ struct ContentView: View {
                             Text(saved).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                    Divider()
+                    PhotosPicker(selection: $videoItem, matching: .videos) {
+                        Label(model.videoURL == nil ? "选目标视频" : "已选视频（点按更换）",
+                              systemImage: "video.badge.plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    Button {
+                        model.runVideoSwap()
+                    } label: {
+                        if model.isVideoWorking {
+                            ProgressView(value: model.videoProgress ?? 0)
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            Text("开始视频换脸").frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isVideoWorking || model.sourceImage == nil
+                              || model.videoURL == nil || !modelsReady)
+                    if model.resultVideoURL != nil {
+                        Button("保存视频到相册") { model.saveResultVideo() }
+                            .buttonStyle(.bordered)
+                    }
                     if !model.statusText.isEmpty {
                         Text(model.statusText)
                             .font(.footnote)
@@ -133,6 +222,7 @@ struct ContentView: View {
             .navigationTitle("换脸原型")
             .onChange(of: sourceItem) { _, item in load(item, into: \.sourceImage) }
             .onChange(of: targetItem) { _, item in load(item, into: \.targetImage) }
+            .onChange(of: videoItem) { _, item in loadVideo(item) }
         }
     }
 
@@ -193,6 +283,16 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+    private func loadVideo(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        Task {
+            if let movie = try? await item.loadTransferable(type: MovieFile.self) {
+                model.videoURL = movie.url
+                model.resultVideoURL = nil
+            }
+        }
+    }
+
     private func load(_ item: PhotosPickerItem?, into keyPath: ReferenceWritableKeyPath<AppModel, UIImage?>) {
         guard let item else { return }
         Task {
@@ -200,6 +300,22 @@ struct ContentView: View {
                let image = UIImage(data: data) {
                 model[keyPath: keyPath] = image
             }
+        }
+    }
+}
+
+
+struct MovieFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("input-\(UUID().uuidString).\(received.file.pathExtension)")
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return MovieFile(url: dest)
         }
     }
 }

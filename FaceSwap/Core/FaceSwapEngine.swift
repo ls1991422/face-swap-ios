@@ -113,11 +113,11 @@ final class FaceSwapEngine {
         emb
     }
 
-    func swapOne(target: RGBImage, face: DetectedFace, latent: [Float]) throws -> RGBImage {
+    func swapOne(target: RGBImage, face: DetectedFace, latent: [Float], pixelBoost: Bool = true) throws -> RGBImage {
         // Pixel boost 512: warp at 512, split into 4 polyphase 256 tiles,
         // swap each tile, interleave back. Same trick as FaceFusion; much
         // sharper than a single 256 pass on a large face.
-        let size = 512, tile = 256, boost = size / tile
+        let size = pixelBoost ? 512 : 256, tile = 256, boost = size / tile
         guard let matrix = similarityTransform(
             src: face.landmarks,
             dst: FaceTemplate.scaled(FaceTemplate.arcface128, size: size))
@@ -159,6 +159,23 @@ final class FaceSwapEngine {
         }
         return pasteBack(base: target, crop: swapped, mask: ovalMask(size: size),
                          alignMatrix: matrix)
+    }
+
+    func latentForSource(_ source: RGBImage) throws -> [Float] {
+        let faces = try detectFaces(in: source)
+        guard let face = faces.max(by: { $0.box.width * $0.box.height < $1.box.width * $1.box.height })
+        else { throw EngineError.noFace("源脸图") }
+        return latent(fromEmbedding: try embedding(of: source, face: face))
+    }
+
+    /// Swap every face in one video frame; no face = frame unchanged.
+    func swapFrame(_ frame: RGBImage, latent: [Float]) throws -> RGBImage {
+        let faces = try detectFaces(in: frame)
+        var result = frame
+        for face in faces {
+            result = try swapOne(target: result, face: face, latent: latent, pixelBoost: false)
+        }
+        return result
     }
 
     /// Full image swap: source face (largest) onto every face in target.
