@@ -1,6 +1,6 @@
 # face-swap-ios（自用原型）
 
-给现成图片/视频换脸的 iOS 自用 App。**第一阶段：图片换脸原型**——选一张源脸图、一张目标图，本机完成换脸并保存。视频逐帧是第二阶段（AVFoundation 解码/编码 + 保留音轨），本仓库暂未实现。
+给现成图片/视频换脸的 iOS 自用 App：选一张源脸图，本机完成图片换脸或视频逐帧换脸（AVFoundation 解码/编码 + 保留音轨），再保存到相册。
 
 不上架、不考虑签名：GitHub Actions 编**未签名 IPA**，签名安装由使用者自行处理。
 
@@ -52,6 +52,15 @@ FaceFusion / Deep-Live-Cam 是桌面 Python 程序，不能直接编译成 IPA�
 2. 把本目录内容推上去（或授权 Muse 的 GitHub App 访问该仓库后由 Muse 推）。
 3. Actions 跑完后下载 artifact 里的未签名 IPA，自行签名安装。
 4. 首次打开 App 下载模型（约 469MB，建议 Wi-Fi），选源脸图+目标图验证。
+
+## 性能 / 发热（0.2.0）
+
+- **默认视频清晰度不变**：`原画` 仍是长边 1280、512 pixel boost、每 3 帧检测，与旧版输出一致。
+- 引擎创建（3 个 ORT/CoreML session）改到后台线程，不再阻塞主线程导致界面卡顿。
+- 512 的 4 个 tile 改为**顺序**跑同一个 session，不再 4 路并发争抢 ANE/CPU；ORT 线程数 4 → 2，降低功耗。
+- BGRA↔RGB、RGB↔tensor、UIImage↔RGB 等逐像素转换改用 unsafe buffer；椭圆 mask 按尺寸缓存，避免每帧重复计算。
+- 手机温度达到 serious/critical 时只**放慢帧循环等待降温**，不降分辨率、不关 pixel boost、不降检测频率。
+- 新增可选 `省电` 档（长边 960、256、每 4 帧检测），会明显降低清晰度，需手动选择；默认不启用。
 
 ## 验证情况
 

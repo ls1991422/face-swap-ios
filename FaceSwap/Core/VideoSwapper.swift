@@ -17,20 +17,23 @@ enum VideoError: LocalizedError {
 
 /// Frame-by-frame video face swap. Decodes upright (preferredTransform
 /// applied via video composition), swaps every detected face per frame at
-/// 256 (pixel boost off for speed), re-encodes H.264 and copies audio
-/// (decoded to AAC). Longest side capped at 1280 to keep per-frame cost sane.
+/// 512 with pixel boost by default, re-encodes H.264 and copies audio
+/// (decoded to AAC). Longest side defaults to the original 1280; the optional
+/// 省电 preset lowers it, but the default output stays exactly as before.
 final class VideoSwapper {
     private let engine: FaceSwapEngine
     private let latent: [Float]
     var onProgress: ((Int, Int) -> Void)?
+    var onThermalThrottle: ((Bool) -> Void)?
     var isCancelled = false
+    private var thermalThrottled = false
 
     init(engine: FaceSwapEngine, latent: [Float]) {
         self.engine = engine
         self.latent = latent
     }
 
-    func process(inputURL: URL) throws -> URL {
+    func process(inputURL: URL, maxDimension: Int = 1280) throws -> URL {
         let asset = AVURLAsset(url: inputURL)
         guard let videoTrack = asset.tracks(withMediaType: .video).first else {
             throw VideoError.noVideoTrack
@@ -38,7 +41,7 @@ final class VideoSwapper {
         let natural = videoTrack.naturalSize.applying(videoTrack.preferredTransform)
         var width = Int(abs(natural.width).rounded())
         var height = Int(abs(natural.height).rounded())
-        let cap: Double = 1280
+        let cap = Double(max(2, maxDimension))
         let scale = min(1, cap / Double(max(width, height)))
         width = max(2, Int(Double(width) * scale) / 2 * 2)
         height = max(2, Int(Double(height) * scale) / 2 * 2)
@@ -154,6 +157,19 @@ final class VideoSwapper {
                 guard let sample = videoOutput.copyNextSampleBuffer() else { return true }
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return false }
                 let time = CMSampleBufferGetPresentationTimeStamp(sample)
+                // Thermal guard: if the phone gets hot, slow the frame loop
+                // down so it can cool. Never lower resolution, pixel boost or
+                // detection quality: output clarity must stay unchanged.
+                if frameIndex % 30 == 0 {
+                    let state = ProcessInfo.processInfo.thermalState
+                    if state == .serious || state == .critical {
+                        if !thermalThrottled {
+                            thermalThrottled = true
+                            onThermalThrottle?(true)
+                        }
+                        Thread.sleep(forTimeInterval: state == .critical ? 0.05 : 0.015)
+                    }
+                }
                 let frame = RGBImage(pixelBuffer: pixelBuffer)
                 let swapped = (try? engine.swapFrame(frame, latent: latent)) ?? frame
                 while !videoInput.isReadyForMoreMediaData {
@@ -202,16 +218,22 @@ extension RGBImage {
         let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
         let base = CVPixelBufferGetBaseAddress(pixelBuffer)!.assumingMemoryBound(to: UInt8.self)
         var px = [UInt8](repeating: 0, count: w * h * 3)
-        for y in 0..<h {
-            let row = base + y * rowBytes
-            for x in 0..<w {
-                let si = x * 4, di = (y * w + x) * 3
-                px[di] = row[si + 2]
-                px[di + 1] = row[si + 1]
-                px[di + 2] = row[si]
+        px.withUnsafeMutableBufferPointer { dst in
+            let d = dst.baseAddress!
+            for y in 0..<h {
+                let row = base + y * rowBytes
+                var di = y * w * 3
+                for x in 0..<w {
+                    let si = x * 4
+                    d[di] = row[si + 2]
+                    d[di + 1] = row[si + 1]
+                    d[di + 2] = row[si]
+                    di += 3
+                }
             }
         }
-        self.init(width: w, height: h)
+        self.width = w
+        self.height = h
         self.pixels = px
     }
 
@@ -226,14 +248,20 @@ extension RGBImage {
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
         let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
-        for y in 0..<min(height, self.height) {
-            let row = base + y * rowBytes
-            for x in 0..<min(width, self.width) {
-                let si = (y * self.width + x) * 3, di = x * 4
-                row[di] = pixels[si + 2]
-                row[di + 1] = pixels[si + 1]
-                row[di + 2] = pixels[si]
-                row[di + 3] = 255
+        let copyW = min(width, self.width), copyH = min(height, self.height), srcStride = self.width
+        pixels.withUnsafeBufferPointer { src in
+            let s = src.baseAddress!
+            for y in 0..<copyH {
+                let row = base + y * rowBytes
+                var si = y * srcStride * 3
+                for x in 0..<copyW {
+                    let di = x * 4
+                    row[di] = s[si + 2]
+                    row[di + 1] = s[si + 1]
+                    row[di + 2] = s[si]
+                    row[di + 3] = 255
+                    si += 3
+                }
             }
         }
         return buffer

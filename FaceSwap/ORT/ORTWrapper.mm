@@ -56,7 +56,9 @@ static NSError *ORTError(OrtStatus *status) {
     OrtSessionOptions *options = NULL;
     OrtStatus *status = api->CreateSessionOptions(&options);
     if (status) { if (error) *error = ORTError(status); return NULL; }
-    api->SetIntraOpNumThreads(options, 4);
+    // 2 threads keeps the CPU share (and power draw) low; CoreML handles the
+    // heavy graph on the Neural Engine/GPU, so 4 CPU threads only added heat.
+    api->SetIntraOpNumThreads(options, 2);
     api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL);
 
     if (attempt == 0) {

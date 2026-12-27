@@ -2,6 +2,34 @@ import SwiftUI
 import UIKit
 import Photos
 
+/// Video quality presets. The default ("原画") keeps the exact output of the
+/// old build: longest side 1280, 512 pixel-boost crop, detect every 3 frames.
+/// Heat is reduced by implementation work only, not by lowering clarity.
+enum VideoQuality: String, CaseIterable, Identifiable {
+    case original = "原画"
+    case powerSaving = "省电"
+    var id: String { rawValue }
+    var maxDimension: Int {
+        switch self {
+        case .original: return 1280
+        case .powerSaving: return 960
+        }
+    }
+    var pixelBoost: Bool { self == .original }
+    var detectionInterval: Int {
+        switch self {
+        case .original: return 3
+        case .powerSaving: return 4
+        }
+    }
+    var detail: String {
+        switch self {
+        case .original: return "长边 1280 · 512 · 每3帧检测（清晰度与旧版一致）"
+        case .powerSaving: return "长边 960 · 256 · 每4帧检测（明显降低清晰度，发热最低）"
+        }
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var sourceImage: UIImage?
@@ -15,29 +43,41 @@ final class AppModel: ObservableObject {
     @Published var resultVideoURL: URL?
     @Published var isVideoWorking = false
     @Published var videoETA: String = ""
-    @Published var videoBoost512 = true
+    @Published var videoQuality: VideoQuality = .original
     @Published var saveAlert: String?
     private var activeSwapper: VideoSwapper?
 
     let modelStore = ModelStore()
     private var engine: FaceSwapEngine?
 
+    /// Build the engine off the main actor. Session creation compiles/loads
+    /// ~600 MB of CoreML models; doing it on the main thread froze the UI.
+    private func makeEngine() async throws -> FaceSwapEngine {
+        if let engine { return engine }
+        guard let det = modelStore.path(for: "detector"),
+              let rec = modelStore.path(for: "recognizer"),
+              let swap = modelStore.path(for: "swapper") else {
+            throw EngineError.modelMissing("manifest")
+        }
+        let cache = modelStore.modelsDirectory
+            .appendingPathComponent("coreml-cache", isDirectory: true).path
+        let created = try await Task.detached(priority: .userInitiated) {
+            try FaceSwapEngine(detectorPath: det, recognizerPath: rec,
+                               swapperPath: swap, cacheDirectory: cache)
+        }.value
+        engine = created
+        return created
+    }
+
     func runSwap() {
         guard let sourceImage, let targetImage else { return }
         isWorking = true
         statusText = "处理中…（首次运行要编译 CoreML 模型，可能等一两分钟）"
         savedMessage = nil
-        let store = modelStore
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
-                let engine: FaceSwapEngine
-                if let existing = await self.engine {
-                    engine = existing
-                } else {
-                    engine = try await MainActor.run { try FaceSwapEngine(modelStore: store) }
-                    await MainActor.run { self.engine = engine }
-                }
+                let engine = try await self.makeEngine()
                 guard let source = RGBImage(uiImage: sourceImage),
                       let target = RGBImage(uiImage: targetImage)
                 else { throw EngineError.alignFailed }
@@ -67,26 +107,27 @@ final class AppModel: ObservableObject {
         videoProgress = 0
         resultVideoURL = nil
         statusText = "视频处理中…逐帧换脸，别锁屏切走"
-        let store = modelStore
-        Task.detached(priority: .userInitiated) { [weak self] in
+        let quality = videoQuality
+        Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             do {
-                let engine: FaceSwapEngine
-                if let existing = await self.engine {
-                    engine = existing
-                } else {
-                    engine = try await MainActor.run { try FaceSwapEngine(modelStore: store) }
-                    await MainActor.run { self.engine = engine }
-                }
+                let engine = try await self.makeEngine()
                 guard let source = RGBImage(uiImage: sourceImage) else {
                     throw EngineError.alignFailed
                 }
-                engine.videoPixelBoost = await self.videoBoost512
+                engine.videoPixelBoost = quality.pixelBoost
+                engine.videoDetectionInterval = quality.detectionInterval
                 let latent = try engine.latentForSource(source)
                 let swapper = VideoSwapper(engine: engine, latent: latent)
                 await MainActor.run {
                     self.activeSwapper = swapper
                     UIApplication.shared.isIdleTimerDisabled = true
+                }
+                swapper.onThermalThrottle = { throttled in
+                    guard throttled else { return }
+                    Task { @MainActor in
+                        self.statusText = "手机温度偏高，已放慢处理速度以降温（清晰度不变）"
+                    }
                 }
                 let start = Date()
                 swapper.onProgress = { done, total in
@@ -97,7 +138,7 @@ final class AppModel: ObservableObject {
                         self.videoETA = "已处理 \(done)/\(total) 帧，约剩 \(Int(eta / 60)) 分钟"
                     }
                 }
-                let out = try swapper.process(inputURL: videoURL)
+                let out = try swapper.process(inputURL: videoURL, maxDimension: quality.maxDimension)
                 await MainActor.run {
                     UIApplication.shared.isIdleTimerDisabled = false
                     self.activeSwapper = nil
@@ -158,7 +199,7 @@ final class AppModel: ObservableObject {
 }
 
 struct ContentView: View {
-    @StateObject private var model = AppModel()
+    @StateObject private var model: AppModel
     // ModelStore is a separate ObservableObject; without observing it here,
     // download progress/state changes never re-render the UI.
     @ObservedObject private var modelStore: ModelStore
@@ -219,11 +260,15 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
-                    Picker("视频清晰度", selection: $model.videoBoost512) {
-                        Text("快速 256").tag(false)
-                        Text("高清 512").tag(true)
+                    Picker("视频质量", selection: $model.videoQuality) {
+                        ForEach(VideoQuality.allCases) { quality in
+                            Text(quality.rawValue).tag(quality)
+                        }
                     }
                     .pickerStyle(.segmented)
+                    .disabled(model.isVideoWorking)
+                    Text(model.videoQuality.detail)
+                        .font(.caption2).foregroundStyle(.secondary)
                     Button {
                         model.runVideoSwap()
                     } label: {

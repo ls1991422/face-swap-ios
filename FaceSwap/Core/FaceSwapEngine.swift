@@ -23,32 +23,26 @@ enum EngineError: LocalizedError {
     }
 }
 
-/// Image face-swap pipeline (phase 1 prototype):
+/// Face-swap pipeline:
 ///   retinaface_10g (SCRFD decode) -> 5pt similarity align
-///   -> arcface_w600k_r50 embedding -> latent = normalize(emb @ emap)
-///   -> inswapper_128_fp16 -> oval-mask paste back.
+///   -> arcface_w600k_r50 embedding -> hyperswap_1a_256
+///   -> oval-mask paste back.
 /// Channel orders / normalization match the reference implementations:
 /// detector BGR (x-127.5)/128; recognizer RGB x/127.5-1; swapper RGB x/255,
-/// output RGB 0...1. Latent normalization follows InsightFace INSwapper
-/// (renormalize after emap); FaceFusion scales slightly differently, see
-/// README "已知风险".
+/// output RGB 0...1. hyperswap consumes the L2-normalized embedding directly.
 final class FaceSwapEngine {
     private let detector: ORTSessionWrapper
     private let recognizer: ORTSessionWrapper
     private let swapper: ORTSessionWrapper
     let providerSummary: String
 
-    @MainActor
-    init(modelStore: ModelStore) throws {
-        guard let detPath = modelStore.path(for: "detector"),
-              let recPath = modelStore.path(for: "recognizer"),
-              let swapPath = modelStore.path(for: "swapper")
-        else { throw EngineError.modelMissing("manifest") }
-        let cacheDir = modelStore.modelsDirectory
-            .appendingPathComponent("coreml-cache", isDirectory: true).path
-        detector = try ORTSessionWrapper(modelPath: detPath, cacheDirectory: cacheDir + "/det")
-        recognizer = try ORTSessionWrapper(modelPath: recPath, cacheDirectory: cacheDir + "/rec")
-        swapper = try ORTSessionWrapper(modelPath: swapPath, cacheDirectory: cacheDir + "/swap")
+    /// Not main-actor isolated on purpose: creating three ORT/CoreML sessions
+    /// compiles/loads hundreds of MB of models and must never block the UI.
+    init(detectorPath: String, recognizerPath: String, swapperPath: String,
+         cacheDirectory: String) throws {
+        detector = try ORTSessionWrapper(modelPath: detectorPath, cacheDirectory: cacheDirectory + "/det")
+        recognizer = try ORTSessionWrapper(modelPath: recognizerPath, cacheDirectory: cacheDirectory + "/rec")
+        swapper = try ORTSessionWrapper(modelPath: swapperPath, cacheDirectory: cacheDirectory + "/swap")
         providerSummary = "检测 \(detector.providerUsed) / 识别 \(recognizer.providerUsed) / 换脸 \(swapper.providerUsed)"
     }
 
@@ -123,54 +117,43 @@ final class FaceSwapEngine {
             dst: FaceTemplate.scaled(FaceTemplate.arcface128, size: size))
         else { throw EngineError.alignFailed }
         let crop = target.warped(matrix: matrix, outWidth: size, outHeight: size)
-        var tiles = [RGBImage?](repeating: nil, count: boost * boost)
         let sourceTensor = ORTTensor(floats: latent, count: UInt(latent.count),
                                      shape: [1, 512] as [NSNumber])
-        var tileError: Error?
-        let tileLock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: boost * boost) { index in
-            let dy = index / boost, dx = index % boost
-            do {
-                var sub = RGBImage(width: tile, height: tile)
-                for y in 0..<tile {
-                    for x in 0..<tile {
-                        let si = ((y * boost + dy) * size + (x * boost + dx)) * 3
-                        let di = (y * tile + x) * 3
-                        sub.pixels[di] = crop.pixels[si]
-                        sub.pixels[di + 1] = crop.pixels[si + 1]
-                        sub.pixels[di + 2] = crop.pixels[si + 2]
-                    }
-                }
-                let input = sub.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
-                let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
-                                             shape: [1, 3, tile, tile] as [NSNumber])
-                let outputs = try swapper.run(withInputs: ["target": targetTensor, "source": sourceTensor],
-                                              outputNames: ["output"])
-                guard let out = outputs["output"] else { throw EngineError.alignFailed }
-                let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-                let swappedTile = RGBImage.fromTensor01(data, width: tile, height: tile, scale: 0.5, offset: 0.5)
-                tileLock.lock(); tiles[index] = swappedTile; tileLock.unlock()
-            } catch {
-                tileLock.lock(); tileError = error; tileLock.unlock()
-            }
-        }
-        if let tileError { throw tileError }
         var swapped = RGBImage(width: size, height: size)
-        for dy in 0..<boost {
-            for dx in 0..<boost {
-                guard let t = tiles[dy * boost + dx] else { continue }
-                for y in 0..<tile {
-                    for x in 0..<tile {
-                        let si = (y * tile + x) * 3
-                        let di = ((y * boost + dy) * size + (x * boost + dx)) * 3
-                        swapped.pixels[di] = t.pixels[si]
-                        swapped.pixels[di + 1] = t.pixels[si + 1]
-                        swapped.pixels[di + 2] = t.pixels[si + 2]
-                    }
+        // Run tiles sequentially on one ORT session. The old concurrentPerform
+        // fanned four CoreML requests out at once: it fought over the ANE/CPU,
+        // spiked power draw and made the whole phone hot without real speedup.
+        for index in 0..<(boost * boost) {
+            let dy = index / boost, dx = index % boost
+            var sub = RGBImage(width: tile, height: tile)
+            for y in 0..<tile {
+                for x in 0..<tile {
+                    let si = ((y * boost + dy) * size + (x * boost + dx)) * 3
+                    let di = (y * tile + x) * 3
+                    sub.pixels[di] = crop.pixels[si]
+                    sub.pixels[di + 1] = crop.pixels[si + 1]
+                    sub.pixels[di + 2] = crop.pixels[si + 2]
+                }
+            }
+            let input = sub.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
+            let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
+                                         shape: [1, 3, tile, tile] as [NSNumber])
+            let outputs = try swapper.run(withInputs: ["target": targetTensor, "source": sourceTensor],
+                                          outputNames: ["output"])
+            guard let out = outputs["output"] else { throw EngineError.alignFailed }
+            let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            let swappedTile = RGBImage.fromTensor01(data, width: tile, height: tile, scale: 0.5, offset: 0.5)
+            for y in 0..<tile {
+                for x in 0..<tile {
+                    let si = (y * tile + x) * 3
+                    let di = ((y * boost + dy) * size + (x * boost + dx)) * 3
+                    swapped.pixels[di] = swappedTile.pixels[si]
+                    swapped.pixels[di + 1] = swappedTile.pixels[si + 1]
+                    swapped.pixels[di + 2] = swappedTile.pixels[si + 2]
                 }
             }
         }
-        return pasteBack(base: target, crop: swapped, mask: ovalMask(size: size),
+        return pasteBack(base: target, crop: swapped, mask: cachedMask(size: size),
                          alignMatrix: matrix)
     }
 
@@ -183,13 +166,24 @@ final class FaceSwapEngine {
 
     private var cachedFaces: [DetectedFace] = []
     private var frameCounter = 0
-    var videoPixelBoost = true
+    private var maskCache: [Int: [Float]] = [:]
+    var videoPixelBoost = false
+    var videoDetectionInterval = 3
+
+    private func cachedMask(size: Int) -> [Float] {
+        if let mask = maskCache[size] { return mask }
+        let mask = ovalMask(size: size)
+        maskCache[size] = mask
+        return mask
+    }
 
     /// Swap every face in one video frame; no face = frame unchanged.
-    /// Detection runs every 3rd frame, landmarks reused in between.
+    /// Detection runs every `videoDetectionInterval` frames, landmarks reused
+    /// in between.
     func swapFrame(_ frame: RGBImage, latent: [Float]) throws -> RGBImage {
         frameCounter += 1
-        if frameCounter % 3 == 1 || cachedFaces.isEmpty {
+        let interval = max(1, videoDetectionInterval)
+        if frameCounter % interval == 1 || cachedFaces.isEmpty {
             cachedFaces = try detectFaces(in: frame)
         }
         var result = frame

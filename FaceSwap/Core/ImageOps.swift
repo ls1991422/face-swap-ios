@@ -35,10 +35,17 @@ struct RGBImage {
         uiImage.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
         UIGraphicsPopContext()
         var rgb = [UInt8](repeating: 0, count: w * h * 3)
-        for i in 0..<(w * h) {
-            rgb[i * 3 + 0] = rgba[i * 4 + 0]
-            rgb[i * 3 + 1] = rgba[i * 4 + 1]
-            rgb[i * 3 + 2] = rgba[i * 4 + 2]
+        rgba.withUnsafeBufferPointer { src in
+            rgb.withUnsafeMutableBufferPointer { dst in
+                let s = src.baseAddress!, d = dst.baseAddress!
+                var si = 0, di = 0
+                for _ in 0..<(w * h) {
+                    d[di] = s[si]
+                    d[di + 1] = s[si + 1]
+                    d[di + 2] = s[si + 2]
+                    si += 4; di += 3
+                }
+            }
         }
         self.width = w
         self.height = h
@@ -47,11 +54,18 @@ struct RGBImage {
 
     func uiImage() -> UIImage? {
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        for i in 0..<(width * height) {
-            rgba[i * 4 + 0] = pixels[i * 3 + 0]
-            rgba[i * 4 + 1] = pixels[i * 3 + 1]
-            rgba[i * 4 + 2] = pixels[i * 3 + 2]
-            rgba[i * 4 + 3] = 255
+        pixels.withUnsafeBufferPointer { src in
+            rgba.withUnsafeMutableBufferPointer { dst in
+                let s = src.baseAddress!, d = dst.baseAddress!
+                var si = 0, di = 0
+                for _ in 0..<(width * height) {
+                    d[di] = s[si]
+                    d[di + 1] = s[si + 1]
+                    d[di + 2] = s[si + 2]
+                    d[di + 3] = 255
+                    si += 3; di += 4
+                }
+            }
         }
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),
               let cg = CGImage(width: width, height: height, bitsPerComponent: 8,
@@ -121,12 +135,18 @@ struct RGBImage {
     /// NCHW float tensor. channelOrder: [0,1,2]=RGB, [2,1,0]=BGR.
     /// value = (pixel - mean) / std, applied per channel after reordering.
     func tensor(channelOrder: [Int], mean: Float, std: Float) -> [Float] {
-        var out = [Float](repeating: 0, count: 3 * width * height)
         let plane = width * height
-        for c in 0..<3 {
-            let src = channelOrder[c]
-            for i in 0..<plane {
-                out[c * plane + i] = (Float(pixels[i * 3 + src]) - mean) / std
+        var out = [Float](repeating: 0, count: 3 * plane)
+        let c0 = channelOrder[0], c1 = channelOrder[1], c2 = channelOrder[2]
+        pixels.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                let s = src.baseAddress!, d = dst.baseAddress!
+                for i in 0..<plane {
+                    let p = i * 3
+                    d[i] = (Float(s[p + c0]) - mean) / std
+                    d[plane + i] = (Float(s[p + c1]) - mean) / std
+                    d[2 * plane + i] = (Float(s[p + c2]) - mean) / std
+                }
             }
         }
         return out
@@ -136,10 +156,15 @@ struct RGBImage {
     static func fromTensor01(_ data: [Float], width: Int, height: Int, scale: Float = 1, offset: Float = 0) -> RGBImage {
         var img = RGBImage(width: width, height: height)
         let plane = width * height
-        for i in 0..<plane {
-            for c in 0..<3 {
-                let v = min(1, max(0, data[c * plane + i] * scale + offset)) * 255
-                img.pixels[i * 3 + c] = UInt8(v.rounded())
+        data.withUnsafeBufferPointer { src in
+            img.pixels.withUnsafeMutableBufferPointer { dst in
+                let s = src.baseAddress!, d = dst.baseAddress!
+                for i in 0..<plane {
+                    let p = i * 3
+                    d[p] = UInt8((min(1, max(0, s[i] * scale + offset)) * 255).rounded())
+                    d[p + 1] = UInt8((min(1, max(0, s[plane + i] * scale + offset)) * 255).rounded())
+                    d[p + 2] = UInt8((min(1, max(0, s[2 * plane + i] * scale + offset)) * 255).rounded())
+                }
             }
         }
         return img
