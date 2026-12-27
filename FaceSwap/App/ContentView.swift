@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 import Photos
 
 @MainActor
@@ -168,9 +169,11 @@ struct ContentView: View {
         _model = StateObject(wrappedValue: model)
         _modelStore = ObservedObject(wrappedValue: model.modelStore)
     }
-    @State private var sourceItem: PhotosPickerItem?
-    @State private var targetItem: PhotosPickerItem?
-    @State private var videoItem: PhotosPickerItem?
+    @State private var activePicker: PickerKind?
+    enum PickerKind: Identifiable {
+        case source, target, video
+        var id: Int { hashValue }
+    }
 
     var body: some View {
         NavigationStack {
@@ -178,10 +181,12 @@ struct ContentView: View {
                 VStack(spacing: 16) {
                     modelSection
                     HStack(spacing: 12) {
-                        pickerCard(title: "源脸（一张正脸）", image: model.sourceImage,
-                                   selection: $sourceItem)
-                        pickerCard(title: "目标图", image: model.targetImage,
-                                   selection: $targetItem)
+                        pickerCard(title: "源脸（一张正脸）", image: model.sourceImage) {
+                            activePicker = .source
+                        }
+                        pickerCard(title: "目标图", image: model.targetImage) {
+                            activePicker = .target
+                        }
                     }
                     Button {
                         model.runSwap()
@@ -207,7 +212,9 @@ struct ContentView: View {
                         }
                     }
                     Divider()
-                    PhotosPicker(selection: $videoItem, matching: .videos) {
+                    Button {
+                        activePicker = .video
+                    } label: {
                         Label(model.videoURL == nil ? "选目标视频" : "已选视频（点按更换）",
                               systemImage: "video.badge.plus")
                             .frame(maxWidth: .infinity)
@@ -251,9 +258,17 @@ struct ContentView: View {
                 .padding()
             }
             .navigationTitle("换脸原型")
-            .onChange(of: sourceItem) { item in load(item, into: \.sourceImage) }
-            .onChange(of: targetItem) { item in load(item, into: \.targetImage) }
-            .onChange(of: videoItem) { item in loadVideo(item) }
+            .sheet(item: $activePicker) { kind in
+                MediaPicker(isVideo: kind == .video) { image, url in
+                    switch kind {
+                    case .source: model.sourceImage = image
+                    case .target: model.targetImage = image
+                    case .video:
+                        model.videoURL = url
+                        model.resultVideoURL = nil
+                    }
+                }
+            }
         }
     }
 
@@ -295,8 +310,8 @@ struct ContentView: View {
     }
 
     private func pickerCard(title: String, image: UIImage?,
-                            selection: Binding<PhotosPickerItem?>) -> some View {
-        PhotosPicker(selection: selection, matching: .images) {
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(spacing: 8) {
                 if let image {
                     Image(uiImage: image)
@@ -313,40 +328,52 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
     }
-
-    private func loadVideo(_ item: PhotosPickerItem?) {
-        guard let item else { return }
-        Task {
-            if let movie = try? await item.loadTransferable(type: MovieFile.self) {
-                model.videoURL = movie.url
-                model.resultVideoURL = nil
-            }
-        }
-    }
-
-    private func load(_ item: PhotosPickerItem?, into keyPath: ReferenceWritableKeyPath<AppModel, UIImage?>) {
-        guard let item else { return }
-        Task {
-            if let data = try? await item.loadTransferable(type: Data.self),
-               let image = UIImage(data: data) {
-                model[keyPath: keyPath] = image
-            }
-        }
-    }
 }
 
 
-struct MovieFile: Transferable {
-    let url: URL
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(contentType: .movie) { movie in
-            SentTransferredFile(movie.url)
-        } importing: { received in
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent("input-\(UUID().uuidString).\(received.file.pathExtension)")
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.copyItem(at: received.file, to: dest)
-            return MovieFile(url: dest)
+/// UIKit PHPicker (iOS 14+) instead of SwiftUI PhotosPicker, whose
+/// PHPickerFilter.images Swift symbol is missing on iOS 16.3 (launch crash).
+struct MediaPicker: UIViewControllerRepresentable {
+    let isVideo: Bool
+    let onPick: (UIImage?, URL?) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = isVideo ? .videos : .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let parent: MediaPicker
+        init(_ parent: MediaPicker) { self.parent = parent }
+
+        func picker(_ picker: PHPickerViewController,
+                    didFinishPicking results: [PHPickerResult]) {
+            parent.dismiss()
+            guard let provider = results.first?.itemProvider else { return }
+            if parent.isVideo {
+                provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                    guard let url else { return }
+                    let dest = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("input-\(UUID().uuidString).\(url.pathExtension)")
+                    try? FileManager.default.removeItem(at: dest)
+                    try? FileManager.default.copyItem(at: url, to: dest)
+                    DispatchQueue.main.async { self.parent.onPick(nil, dest) }
+                }
+            } else {
+                provider.loadObject(ofClass: UIImage.self) { object, _ in
+                    DispatchQueue.main.async {
+                        self.parent.onPick(object as? UIImage, nil)
+                    }
+                }
+            }
         }
     }
 }
