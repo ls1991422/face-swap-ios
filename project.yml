@@ -25,6 +25,8 @@ targets:
       - name: Decode app icon
         script: |
           base64 -D -i "$SRCROOT/FaceSwap/Assets.xcassets/AppIcon.appiconset/icon-1024.png.b64" -o "$SRCROOT/FaceSwap/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+    resources:
+      - path: FaceSwap/Assets.xcassets
     dependencies:
       # Built in CI from microsoft/onnxruntime source (see .github/workflows/ios.yml).
       # Static xcframework: link only, do not embed.
