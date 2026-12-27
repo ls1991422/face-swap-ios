@@ -157,9 +157,10 @@ final class VideoSwapper {
                 guard let sample = videoOutput.copyNextSampleBuffer() else { return true }
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return false }
                 let time = CMSampleBufferGetPresentationTimeStamp(sample)
-                // Thermal guard: if the phone gets hot, slow the frame loop
-                // down so it can cool. Never lower resolution, pixel boost or
-                // detection quality: output clarity must stay unchanged.
+                // Thermal guard: if the phone gets hot, reduce tile parallelism
+                // and slow the frame loop so it can cool. Never lower
+                // resolution, pixel boost or detection quality: output clarity
+                // must stay unchanged.
                 if frameIndex % 30 == 0 {
                     let state = ProcessInfo.processInfo.thermalState
                     if state == .serious || state == .critical {
@@ -167,7 +168,13 @@ final class VideoSwapper {
                             thermalThrottled = true
                             onThermalThrottle?(true)
                         }
+                        engine.tileConcurrency = state == .critical ? 1 : 2
                         Thread.sleep(forTimeInterval: state == .critical ? 0.05 : 0.015)
+                    } else if thermalThrottled {
+                        // Cooled down: back to full original speed.
+                        thermalThrottled = false
+                        engine.tileConcurrency = 4
+                        onThermalThrottle?(false)
                     }
                 }
                 let frame = RGBImage(pixelBuffer: pixelBuffer)

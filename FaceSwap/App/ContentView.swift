@@ -108,7 +108,7 @@ final class AppModel: ObservableObject {
         resultVideoURL = nil
         statusText = "视频处理中…逐帧换脸，别锁屏切走"
         let quality = videoQuality
-        Task.detached(priority: .utility) { [weak self] in
+        Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
                 let engine = try await self.makeEngine()
@@ -117,6 +117,7 @@ final class AppModel: ObservableObject {
                 }
                 engine.videoPixelBoost = quality.pixelBoost
                 engine.videoDetectionInterval = quality.detectionInterval
+                engine.tileConcurrency = 4
                 let latent = try engine.latentForSource(source)
                 let swapper = VideoSwapper(engine: engine, latent: latent)
                 await MainActor.run {
@@ -124,9 +125,10 @@ final class AppModel: ObservableObject {
                     UIApplication.shared.isIdleTimerDisabled = true
                 }
                 swapper.onThermalThrottle = { throttled in
-                    guard throttled else { return }
                     Task { @MainActor in
-                        self.statusText = "手机温度偏高，已放慢处理速度以降温（清晰度不变）"
+                        self.statusText = throttled
+                            ? "手机温度偏高，已自动降低并行数降温（清晰度不变）"
+                            : "温度回落，已恢复正常处理速度（清晰度不变）"
                     }
                 }
                 let start = Date()

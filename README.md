@@ -53,13 +53,13 @@ FaceFusion / Deep-Live-Cam 是桌面 Python 程序，不能直接编译成 IPA�
 3. Actions 跑完后下载 artifact 里的未签名 IPA，自行签名安装。
 4. 首次打开 App 下载模型（约 469MB，建议 Wi-Fi），选源脸图+目标图验证。
 
-## 性能 / 发热（0.2.0）
+## 性能 / 发热（0.2.1）
 
 - **默认视频清晰度不变**：`原画` 仍是长边 1280、512 pixel boost、每 3 帧检测，与旧版输出一致。
 - 引擎创建（3 个 ORT/CoreML session）改到后台线程，不再阻塞主线程导致界面卡顿。
-- 512 的 4 个 tile 改为**顺序**跑同一个 session，不再 4 路并发争抢 ANE/CPU；ORT 线程数 4 → 2，降低功耗。
+- 0.2.0 曾把 512 的 4 个 tile 改成顺序跑、ORT 线程降到 2，实测体感明显变慢；0.2.1 恢复 4 路并发（保持原画质）和 4 线程，tile 拷贝改用 unsafe buffer 提升速度。
 - BGRA↔RGB、RGB↔tensor、UIImage↔RGB 等逐像素转换改用 unsafe buffer；椭圆 mask 按尺寸缓存，避免每帧重复计算。
-- 手机温度达到 serious/critical 时只**放慢帧循环等待降温**，不降分辨率、不关 pixel boost、不降检测频率。
+- 手机温度达到 serious/critical 时把 tile 并行数从 4 降到 2（critical 降到 1）并短暂停顿降温，温度回落后恢复 4；不降分辨率、不关 pixel boost、不降检测频率。
 - 新增可选 `省电` 档（长边 960、256、每 4 帧检测），会明显降低清晰度，需手动选择；默认不启用。
 
 ## 验证情况

@@ -119,37 +119,72 @@ final class FaceSwapEngine {
         let crop = target.warped(matrix: matrix, outWidth: size, outHeight: size)
         let sourceTensor = ORTTensor(floats: latent, count: UInt(latent.count),
                                      shape: [1, 512] as [NSNumber])
-        var swapped = RGBImage(width: size, height: size)
-        // Run tiles sequentially on one ORT session. The old concurrentPerform
-        // fanned four CoreML requests out at once: it fought over the ANE/CPU,
-        // spiked power draw and made the whole phone hot without real speedup.
-        for index in 0..<(boost * boost) {
-            let dy = index / boost, dx = index % boost
-            var sub = RGBImage(width: tile, height: tile)
-            for y in 0..<tile {
-                for x in 0..<tile {
-                    let si = ((y * boost + dy) * size + (x * boost + dx)) * 3
-                    let di = (y * tile + x) * 3
-                    sub.pixels[di] = crop.pixels[si]
-                    sub.pixels[di + 1] = crop.pixels[si + 1]
-                    sub.pixels[di + 2] = crop.pixels[si + 2]
+        let tileCount = boost * boost
+        // Pixel boost needs four 256 tiles for the same 512 output. Running
+        // them sequentially made video ~4x slower, so run them concurrently
+        // again. `tileConcurrency` caps how many hit the ANE/CPU at once and
+        // is lowered by the thermal guard: output pixels stay identical.
+        let gate = DispatchSemaphore(value: max(1, min(tileCount, tileConcurrency)))
+        var tiles = [RGBImage?](repeating: nil, count: tileCount)
+        var tileError: Error?
+        let tileLock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: tileCount) { index in
+            autoreleasepool {
+                gate.wait()
+                defer { gate.signal() }
+                let dy = index / boost, dx = index % boost
+                do {
+                    var sub = RGBImage(width: tile, height: tile)
+                    let xStep = boost * 3
+                    crop.pixels.withUnsafeBufferPointer { src in
+                        sub.pixels.withUnsafeMutableBufferPointer { dst in
+                            let s = src.baseAddress!, d = dst.baseAddress!
+                            for y in 0..<tile {
+                                var si = ((y * boost + dy) * size + dx) * 3
+                                var di = y * tile * 3
+                                for _ in 0..<tile {
+                                    d[di] = s[si]
+                                    d[di + 1] = s[si + 1]
+                                    d[di + 2] = s[si + 2]
+                                    si += xStep; di += 3
+                                }
+                            }
+                        }
+                    }
+                    let input = sub.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
+                    let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
+                                                 shape: [1, 3, tile, tile] as [NSNumber])
+                    let outputs = try swapper.run(withInputs: ["target": targetTensor, "source": sourceTensor],
+                                                  outputNames: ["output"])
+                    guard let out = outputs["output"] else { throw EngineError.alignFailed }
+                    let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+                    let swappedTile = RGBImage.fromTensor01(data, width: tile, height: tile, scale: 0.5, offset: 0.5)
+                    tileLock.lock(); tiles[index] = swappedTile; tileLock.unlock()
+                } catch {
+                    tileLock.lock(); tileError = error; tileLock.unlock()
                 }
             }
-            let input = sub.tensor(channelOrder: [0, 1, 2], mean: 127.5, std: 127.5)
-            let targetTensor = ORTTensor(floats: input, count: UInt(input.count),
-                                         shape: [1, 3, tile, tile] as [NSNumber])
-            let outputs = try swapper.run(withInputs: ["target": targetTensor, "source": sourceTensor],
-                                          outputNames: ["output"])
-            guard let out = outputs["output"] else { throw EngineError.alignFailed }
-            let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-            let swappedTile = RGBImage.fromTensor01(data, width: tile, height: tile, scale: 0.5, offset: 0.5)
-            for y in 0..<tile {
-                for x in 0..<tile {
-                    let si = (y * tile + x) * 3
-                    let di = ((y * boost + dy) * size + (x * boost + dx)) * 3
-                    swapped.pixels[di] = swappedTile.pixels[si]
-                    swapped.pixels[di + 1] = swappedTile.pixels[si + 1]
-                    swapped.pixels[di + 2] = swappedTile.pixels[si + 2]
+        }
+        if let tileError { throw tileError }
+        var swapped = RGBImage(width: size, height: size)
+        for dy in 0..<boost {
+            for dx in 0..<boost {
+                guard let t = tiles[dy * boost + dx] else { continue }
+                let xStep = boost * 3
+                t.pixels.withUnsafeBufferPointer { src in
+                    swapped.pixels.withUnsafeMutableBufferPointer { dst in
+                        let s = src.baseAddress!, d = dst.baseAddress!
+                        for y in 0..<tile {
+                            var si = y * tile * 3
+                            var di = ((y * boost + dy) * size + dx) * 3
+                            for _ in 0..<tile {
+                                d[di] = s[si]
+                                d[di + 1] = s[si + 1]
+                                d[di + 2] = s[si + 2]
+                                si += 3; di += xStep
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -169,6 +204,8 @@ final class FaceSwapEngine {
     private var maskCache: [Int: [Float]] = [:]
     var videoPixelBoost = false
     var videoDetectionInterval = 3
+    /// Max number of pixel-boost tiles running at once. 4 = original speed.
+    var tileConcurrency = 4
 
     private func cachedMask(size: Int) -> [Float] {
         if let mask = maskCache[size] { return mask }
