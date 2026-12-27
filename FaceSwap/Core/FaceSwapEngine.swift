@@ -123,11 +123,14 @@ final class FaceSwapEngine {
             dst: FaceTemplate.scaled(FaceTemplate.arcface128, size: size))
         else { throw EngineError.alignFailed }
         let crop = target.warped(matrix: matrix, outWidth: size, outHeight: size)
-        var swapped = RGBImage(width: size, height: size)
+        var tiles = [RGBImage?](repeating: nil, count: boost * boost)
         let sourceTensor = ORTTensor(floats: latent, count: UInt(latent.count),
                                      shape: [1, 512] as [NSNumber])
-        for dy in 0..<boost {
-            for dx in 0..<boost {
+        var tileError: Error?
+        let tileLock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: boost * boost) { index in
+            let dy = index / boost, dx = index % boost
+            do {
                 var sub = RGBImage(width: tile, height: tile)
                 for y in 0..<tile {
                     for x in 0..<tile {
@@ -146,13 +149,23 @@ final class FaceSwapEngine {
                 guard let out = outputs["output"] else { throw EngineError.alignFailed }
                 let data = out.data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
                 let swappedTile = RGBImage.fromTensor01(data, width: tile, height: tile, scale: 0.5, offset: 0.5)
+                tileLock.lock(); tiles[index] = swappedTile; tileLock.unlock()
+            } catch {
+                tileLock.lock(); tileError = error; tileLock.unlock()
+            }
+        }
+        if let tileError { throw tileError }
+        var swapped = RGBImage(width: size, height: size)
+        for dy in 0..<boost {
+            for dx in 0..<boost {
+                guard let t = tiles[dy * boost + dx] else { continue }
                 for y in 0..<tile {
                     for x in 0..<tile {
                         let si = (y * tile + x) * 3
                         let di = ((y * boost + dy) * size + (x * boost + dx)) * 3
-                        swapped.pixels[di] = swappedTile.pixels[si]
-                        swapped.pixels[di + 1] = swappedTile.pixels[si + 1]
-                        swapped.pixels[di + 2] = swappedTile.pixels[si + 2]
+                        swapped.pixels[di] = t.pixels[si]
+                        swapped.pixels[di + 1] = t.pixels[si + 1]
+                        swapped.pixels[di + 2] = t.pixels[si + 2]
                     }
                 }
             }
@@ -168,12 +181,21 @@ final class FaceSwapEngine {
         return latent(fromEmbedding: try embedding(of: source, face: face))
     }
 
+    private var cachedFaces: [DetectedFace] = []
+    private var frameCounter = 0
+    var videoPixelBoost = true
+
     /// Swap every face in one video frame; no face = frame unchanged.
+    /// Detection runs every 3rd frame, landmarks reused in between.
     func swapFrame(_ frame: RGBImage, latent: [Float]) throws -> RGBImage {
-        let faces = try detectFaces(in: frame)
+        frameCounter += 1
+        if frameCounter % 3 == 1 || cachedFaces.isEmpty {
+            cachedFaces = try detectFaces(in: frame)
+        }
         var result = frame
-        for face in faces {
-            result = try swapOne(target: result, face: face, latent: latent, pixelBoost: true)
+        for face in cachedFaces {
+            result = try swapOne(target: result, face: face, latent: latent,
+                                 pixelBoost: videoPixelBoost)
         }
         return result
     }

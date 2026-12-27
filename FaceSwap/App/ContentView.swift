@@ -15,6 +15,7 @@ final class AppModel: ObservableObject {
     @Published var resultVideoURL: URL?
     @Published var isVideoWorking = false
     @Published var videoETA: String = ""
+    @Published var videoBoost512 = true
     private var activeSwapper: VideoSwapper?
 
     let modelStore = ModelStore()
@@ -79,6 +80,7 @@ final class AppModel: ObservableObject {
                 guard let source = RGBImage(uiImage: sourceImage) else {
                     throw EngineError.alignFailed
                 }
+                engine.videoPixelBoost = await self.videoBoost512
                 let latent = try engine.latentForSource(source)
                 let swapper = VideoSwapper(engine: engine, latent: latent)
                 await MainActor.run {
@@ -210,6 +212,11 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    Picker("视频清晰度", selection: $model.videoBoost512) {
+                        Text("快速 256").tag(false)
+                        Text("高清 512").tag(true)
+                    }
+                    .pickerStyle(.segmented)
                     Button {
                         model.runVideoSwap()
                     } label: {
